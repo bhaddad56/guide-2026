@@ -217,6 +217,20 @@ into the current shell:
 eval "$(rea completions bash)"
 ```
 
+If Bash loads the hook but `rea mcp d` followed by Tab does not suggest
+`doctor`, check both the registration and the command it calls.
+
+```bash
+complete -p rea
+type -a rea
+```
+
+An alias alone can generate the hook, but the hook invokes the quoted
+command `'rea'` on each completion request. Bash skips alias expansion
+there. Make the `rea` executable available on `PATH` or use a Bash
+function named `rea` that forwards `"$@"` to the same launcher. If an
+alias and an executable coexist, check that they run the same version.
+
 For zsh, initialize completion before loading the hook. If your shell already
 runs `compinit`, place the hook after that existing initialization:
 
@@ -624,7 +638,18 @@ names together. If any name cannot be resolved, no files are written.
 rea extract-artifact ./app.jar --jar-class '{"internal_name":["app/Main","app/Main$Options"],"java_release":17}' --json
 ```
 
-Use each returned file path with `inspect-artifact`. The selector checks the
+Read `normalized_result.artifacts[].relative_path` before pairing the files
+with the requested classes. REA selects each class independently and lists
+the results in path order. For example, suppose a multi-release JAR has
+both base classes and only `Main` has a Java 17 override.
+
+| Requested release | First result                          | Second result            |
+| ----------------- | ------------------------------------- | ------------------------ |
+| 8                 | `app/Main$Options.class`              | `app/Main.class`         |
+| 17                | `META-INF/versions/17/app/Main.class` | `app/Main$Options.class` |
+
+The same request order can put `Main` at different array indexes. Use
+each returned file path with `inspect-artifact`. The selector checks the
 manifest before choosing a versioned entry and refuses ambiguous results.
 Java looks up the stored UTF-8 name. If a ZIP Unicode Path field or legacy
 encoding changes the displayed path, JAR inventory preserves the lookup name in
@@ -641,6 +666,17 @@ reported as a resource limit (`reason: limit`, `boundary: memory`), rather than
 as archive corruption. The cap cannot be raised at runtime: recompress with a
 window of at most 128 MiB, or decompress externally before retrying.
 Deprecated method 20 and other unregistered ZIP codecs remain unsupported.
+
+Complete ZIP inventory coverage does not guarantee that every member can
+be extracted. For example, in an archive with a Deflate member and a bzip2
+member (method 12), the inventory lists both. The bzip2 occurrence has
+`hash_status: "unavailable"` and a limitation naming the method. Extracting
+the whole archive fails with `details.reason: "unavailable"`.
+
+To recover the readable file, find its `occurrence_id` in the
+`inventory_artifact` substep of `inspect-artifact --detail complete --json`.
+Pass that ID to `extract-artifact` with `--occurrence-id` and select a new
+`--output-root`. Changing `--integrity-policy` cannot supply a missing decoder.
 
 Extraction verifies each written file before publishing the output. REA syncs
 the file, reopens it, and checks its size and SHA-256 against the bytes it wrote.
@@ -1866,7 +1902,18 @@ rea mcp --http --port 8765
 ```
 
 `--host` and `--port` default to `MCP_HOST` and `MCP_PORT` from the environment,
-then to `127.0.0.1` and an ephemeral port. A bind outside loopback requires
+then to `127.0.0.1` and an ephemeral port. Unset the variables to use
+those defaults. A blank `MCP_HOST` fails validation, and the port must be
+decimal digits without spaces or leading zeros. Use `0` for an ephemeral
+port. Both `MCP_PORT=00` and `--port 00` fail before the listener starts.
+
+Each flag overrides only its own setting. If a launch script sets a
+blank host and a zero-padded port, `--host 127.0.0.1` alone still leaves
+the port error. To check both settings in one run, use
+`rea mcp --http --host 127.0.0.1 --port 0` and read the assigned URL
+from stderr.
+
+A bind outside loopback requires
 `MCP_ALLOWED_HOSTS` or `--allowed-hosts`, a comma-separated list of client host
 names or IP addresses without URLs or ports. On a loopback bind the declared
 names are admitted in addition to the loopback names.
@@ -2096,6 +2143,7 @@ backing up client settings or starting registration. Its `--agent` and
 `--command`/`-c` options accept spaced and equals forms. Values must be nonempty; a following flag does not satisfy a spaced option's
 missing value.
 
+For the registration schema, run `rea mcp add --schema --format json`.
 Registration reports and schemas are complete documents. Use `--format json`,
 `yaml`, `md`, or `toon`. REA rejects JSONL, CSV and TSV before writing settings.
 For successful TOON output, a token window over a missing field prints
